@@ -3,7 +3,8 @@
 Whitepaper §11: each event node carries a time interval (soft uncertainty
 band), jurisdiction, and geographic confidence. Semi-axes combine:
 
-* location uncertainty (explicit meters or inverted geo_confidence)
+* location uncertainty (explicit meters or inverted geo_confidence;
+  a missing confidence uses 0.5, and explicit 0.0 is maximum uncertainty)
 * jurisdiction footprint (county / state grain as a *soft* contribution)
 * time-window geo soft-band (unknown or wide duration expands the ellipse)
 
@@ -25,14 +26,46 @@ _JURIS_COUNTY_M = 22_000.0
 _JURIS_STATE_M = 40_000.0
 _JURIS_DEFAULT_M = 15_000.0
 
+# Documented default when geo_confidence is missing (same as EventPin).
+# Explicit 0.0 is maximum uncertainty and must not be replaced by this value.
+DEFAULT_GEO_CONFIDENCE = 0.5
+
 
 def _meters_per_degree_lon(lat: float) -> float:
     return max(1.0, _LAT_M * math.cos(math.radians(lat)))
 
 
+def _finite_unit_interval(value: Any) -> float:
+    """Refuse non-finite geo_confidence and values outside [0, 1]."""
+    try:
+        conf = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            "geo_confidence must be a finite number in [0, 1]"
+        ) from exc
+    if not math.isfinite(conf) or conf < 0.0 or conf > 1.0:
+        raise ValueError("geo_confidence must be a finite number in [0, 1]")
+    return conf
+
+
+def resolve_geo_confidence(value: Any) -> float:
+    """Keep explicit 0.0 distinct from a missing confidence.
+
+    None (attribute absent or unset) uses DEFAULT_GEO_CONFIDENCE (0.5).
+    Explicit 0.0 is preserved and inverts to the maximum location radius.
+    """
+    if value is None:
+        return DEFAULT_GEO_CONFIDENCE
+    return _finite_unit_interval(value)
+
+
 def invert_geo_confidence(geo_confidence: float) -> float:
-    """Map geo_confidence in [0, 1] to a location-uncertainty radius in meters."""
-    conf = min(1.0, max(0.0, float(geo_confidence)))
+    """Map geo_confidence in [0, 1] to a location-uncertainty radius in meters.
+
+    0.0 is the maximum radius on this scale. Out-of-range values are refused
+    rather than clamped toward a smaller ellipse.
+    """
+    conf = _finite_unit_interval(geo_confidence)
     return 400.0 + ((1.0 - conf) ** 1.35) * 28_000.0
 
 
@@ -48,7 +81,7 @@ def default_jurisdiction_footprint_m(jurisdiction: str) -> float:
 
 def default_time_window_soft_m(*, duration_seconds: int, geo_confidence: float) -> float:
     """Wider clock/date uncertainty → larger geo soft-band."""
-    conf = min(1.0, max(0.0, float(geo_confidence)))
+    conf = _finite_unit_interval(geo_confidence)
     if duration_seconds <= 0:
         return 1_500.0 + (1.0 - conf) * 4_000.0
     if duration_seconds >= 86_400:
@@ -59,7 +92,7 @@ def default_time_window_soft_m(*, duration_seconds: int, geo_confidence: float) 
 def pin_ellipse_axes(pin: Any) -> tuple[float, float, float, list[str]]:
     """Return (semi_major_m, semi_minor_m, bearing_deg, sources)."""
     sources: list[str] = []
-    geo_conf = float(getattr(pin, "geo_confidence", 0.5) or 0.5)
+    geo_conf = resolve_geo_confidence(getattr(pin, "geo_confidence", None))
     duration = int(getattr(pin, "duration_seconds", 0) or 0)
     jurisdiction = str(getattr(pin, "jurisdiction", "") or "")
 
@@ -176,5 +209,5 @@ def pin_has_uncertainty(pin: Any) -> bool:
         return True
     if getattr(pin, "time_window_geo_soft_m", None):
         return True
-    conf = float(getattr(pin, "geo_confidence", 0.5) or 0.5)
+    conf = resolve_geo_confidence(getattr(pin, "geo_confidence", None))
     return conf < 0.99 or int(getattr(pin, "duration_seconds", 0) or 0) == 0
