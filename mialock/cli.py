@@ -329,7 +329,21 @@ def _strip_global(argv: list[str]) -> tuple[list[str], bool]:
 
 def _dispatch(args: argparse.Namespace, as_json: bool) -> int:
     if args.cmd in {"ui", "map"}:
-        serve(host=args.host, port=args.port, casebook=args.casebook)
+        from mialock.map_ui import DEFAULT_PORT, cli_port_choice, port_in_use
+
+        port, fallback = cli_port_choice(args.port, DEFAULT_PORT, argv=getattr(args, "_raw_argv", None))
+        try:
+            serve(host=args.host, port=port, casebook=args.casebook, fallback=fallback)
+        except OSError as exc:
+            if not port_in_use(exc):
+                raise
+            print(
+                f"Could not listen on {args.host}:{port}: address already in use "
+                "(by MiaLock or another local app).",
+                file=sys.stderr,
+            )
+            print(f"Try: mialock {args.cmd} --port <other port>", file=sys.stderr)
+            return 1
         return 0
 
     if args.cmd == "search-options":
@@ -500,6 +514,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     as_json = as_json or bool(getattr(args, "json", False))
     try:
+        args._raw_argv = cleaned
         return _dispatch(args, as_json)
     except SystemExit as exc:
         code = exc.code
