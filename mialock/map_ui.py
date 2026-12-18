@@ -902,7 +902,7 @@ def make_handler(state: MapState) -> type[BaseHTTPRequestHandler]:
                     candidate = base / candidate
                 try:
                     resolved = candidate.resolve()
-                except (OSError, RuntimeError):
+                except (OSError, RuntimeError, ValueError):
                     self._json(400, {"error": "invalid path"})
                     return
                 if resolved == base or base not in resolved.parents:

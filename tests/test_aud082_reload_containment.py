@@ -100,3 +100,14 @@ def test_same_origin_post_inside_casebook_dir_succeeds(env):
     assert srv.state.casebook_path == (case_dir / "other.json").resolve()
     status, data = srv.request("POST", "/api/reload", {"Origin": _origin(srv)}, b"")
     assert status == 200, data
+
+
+def test_nul_byte_in_path_returns_400(env):
+    srv, case_dir, outside = env
+    before = srv.state.casebook_path
+    headers = {"Origin": _origin(srv), "Content-Type": "application/json"}
+    status, data = srv.request("POST", "/api/reload", headers, json.dumps({"path": "foo\u0000bar"}).encode())
+    assert status == 400, (status, data)
+    assert srv.state.casebook_path == before
+    status, data = srv.request("POST", "/api/reload", headers, b"")
+    assert status == 200, data
