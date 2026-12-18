@@ -685,9 +685,15 @@ loadPeople().catch(() => {
 """
 
 
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+MAX_RELOAD_BODY = 16_384
+
+
 class MapState:
     def __init__(self, casebook_path: Path | None = None) -> None:
         self.casebook_path = casebook_path or (DATA_DIR / "sample_persons.json")
+        # AUD-082: /api/reload may only load casebooks inside the configured casebook directory.
+        self.casebook_dir = Path(self.casebook_path).resolve().parent
         self.cases: dict[str, PersonCase] = {}
         self.reload()
 
@@ -825,14 +831,97 @@ def make_handler(state: MapState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/reload":
-                qs = parse_qs(parsed.query)
-                if "path" in qs:
-                    state.casebook_path = Path(qs["path"][0])
-                state.reload()
-                self._json(200, casebook_index(state.cases.values()))
+                # AUD-082: reload is a state change; GET is refused (GET CSRF).
+                self.send_response(405)
+                self.send_header("Allow", "POST")
+                body = b'{"error": "method not allowed; use POST /api/reload"}'
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
                 return
 
             self._send(404, b"not found", "text/plain")
+
+        def _loopback_same_origin(self) -> bool:
+            host = (self.headers.get("Host") or "").strip().lower()
+            if not host:
+                return False
+            hostname = urlparse("//" + host).hostname or ""
+            if hostname not in LOOPBACK_HOSTS:
+                return False
+            origin = self.headers.get("Origin")
+            if origin is not None:
+                o = urlparse(origin.strip())
+                if o.scheme != "http" or (o.hostname or "") not in LOOPBACK_HOSTS:
+                    return False
+                if o.netloc.lower() != host:
+                    return False
+            site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+            if site and site not in {"same-origin", "none"}:
+                return False
+            return True
+
+        def do_POST(self) -> None:  # noqa: N802
+            parsed = urlparse(self.path)
+            if parsed.path != "/api/reload":
+                self._send(404, b"not found", "text/plain")
+                return
+            if not self._loopback_same_origin():
+                self._json(403, {"error": "cross-origin or non-loopback reload refused"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length") or "0")
+            except ValueError:
+                self._json(400, {"error": "bad Content-Length"})
+                return
+            if length < 0 or length > MAX_RELOAD_BODY:
+                self._json(413, {"error": "reload request too large"})
+                return
+            raw = self.rfile.read(length) if length else b""
+            requested: str | None = None
+            qs = parse_qs(parsed.query)
+            if "path" in qs:
+                requested = qs["path"][0]
+            if raw.strip():
+                try:
+                    payload = json.loads(raw.decode("utf-8"))
+                except (ValueError, UnicodeDecodeError):
+                    self._json(400, {"error": "body must be JSON"})
+                    return
+                if isinstance(payload, dict) and payload.get("path") is not None:
+                    if not isinstance(payload["path"], str):
+                        self._json(400, {"error": "path must be a string"})
+                        return
+                    requested = payload["path"]
+            if requested is not None:
+                base = state.casebook_dir
+                candidate = Path(requested)
+                if not candidate.is_absolute():
+                    candidate = base / candidate
+                try:
+                    resolved = candidate.resolve()
+                except (OSError, RuntimeError, ValueError):
+                    self._json(400, {"error": "invalid path"})
+                    return
+                if resolved == base or base not in resolved.parents:
+                    self._json(403, {"error": "path is outside the configured casebook directory"})
+                    return
+                if not resolved.is_file():
+                    self._json(404, {"error": "casebook not found"})
+                    return
+                previous = state.casebook_path
+                state.casebook_path = resolved
+                try:
+                    state.reload()
+                except Exception:
+                    state.casebook_path = previous
+                    self._json(400, {"error": "could not load casebook"})
+                    return
+            else:
+                state.reload()
+            self._json(200, casebook_index(state.cases.values()))
 
     return Handler
 
