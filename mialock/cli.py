@@ -23,6 +23,25 @@ from mialock.map_ui import DEFAULT_HOST, DEFAULT_PORT, serve
 from mialock.models import casebook_index, load_casebook
 from mialock.search_options import list_search_modes, render_queries
 
+
+def port_number(value: str) -> int:
+    """argparse type for --port: a whole number from 0 to 65535 (0 = OS-picked free port).
+
+    Rejects out-of-range values up front with a usage error (exit 2) instead of
+    letting the bind fail later with OverflowError.
+    """
+    try:
+        port = int(value)
+    except (TypeError, ValueError):
+        raise argparse.ArgumentTypeError(
+            f"port must be a whole number from 0 to 65535 (got {value!r})"
+        ) from None
+    if not 0 <= port <= 65535:
+        raise argparse.ArgumentTypeError(
+            f"port must be a whole number from 0 to 65535 (got {port})"
+        )
+    return port
+
 HELP = f"""\
 mialock — map one person's documented events
 
@@ -247,7 +266,7 @@ def _build_parser() -> MiaArgumentParser:
     def serve_parser(name: str) -> None:
         command = sub.add_parser(name, add_help=False)
         command.add_argument("--host", default=DEFAULT_HOST)
-        command.add_argument("--port", type=int, default=DEFAULT_PORT)
+        command.add_argument("--port", type=port_number, default=DEFAULT_PORT)
         command.add_argument("--casebook", type=Path, default=None)
 
     serve_parser("ui")
